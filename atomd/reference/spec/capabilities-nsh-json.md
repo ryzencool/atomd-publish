@@ -14,7 +14,7 @@ contributions too, which `nsh test` needs listed), plus the manifest's
 `grants`. `grants` holds what the code can't show, in this shape: a host
 call whose name is computed, an exact
 [inter-plugin grant](#plugins-calling-plugins), and `process`, `fs`,
-`network`, `clipboard` or `webview`:
+`network`, `clipboard`, `picker` or `webview`:
 
 ```json
 "grants": {
@@ -34,6 +34,8 @@ writes `nsh.json` itself unless such an entry is there.
   Use exact entries for [inter-plugin call and listen permissions](#plugins-calling-plugins).
 - `process`, `fs`, `network`: NSH's standard capabilities.
 - `clipboard`: `true` to read and write the clipboard (`Clipboard` of `nsh`).
+- `picker`: `true` to show the system's pickers in its panels (`Picker` of
+  `nsh`: photos, files, folders). The plugin gets only what the user picks.
 - `webview`: web views in its panels. `{}` shows HTML the plugin hands
   them (`<WebView html={…}>`) and no web page; `{"hosts": [...]}` also
   shows the pages of those hosts. What a web view shows is the web
