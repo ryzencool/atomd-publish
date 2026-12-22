@@ -39,6 +39,10 @@ jobs:
           [ "$m" = "$n" ]   || { echo "manifest.json $m ≠ nsh.json $n"; exit 1; }
           [ "$app" = "dev.atomd.plugin.$id" ] || { echo "nsh.json id must be dev.atomd.plugin.$id"; exit 1; }
 
+      # The packages the code imports (marked, highlight.js), as locked.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
       - name: Install NSH
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
