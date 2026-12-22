@@ -18,14 +18,15 @@
       {
         "id": "wechat.open",
         "title": "%command.open%",
-        "icon": "send"
+        "icon": "smartphone",
+        "when": "menu != 'tab' || leafView == 'markdown'"
       }
     ],
     "views": [
       {
         "id": "article",
         "title": "%view.article%",
-        "icon": "send",
+        "icon": "smartphone",
         "kind": "app",
         "source": "panels/Wechat.tsx",
         "entry": "panels/wechat/bundle.js",
@@ -37,6 +38,15 @@
         ]
       }
     ],
+    "menus": {
+      "tab": [
+        {
+          "command": "wechat.open",
+          "icon": "smartphone",
+          "title": "%menu.open%"
+        }
+      ]
+    },
     "settings": [
       {
         "key": "appId",
@@ -64,6 +74,14 @@
         "title": "%setting.comments%",
         "default": false,
         "scope": "synced"
+      },
+      {
+        "key": "themesFolder",
+        "type": "string",
+        "title": "%setting.themesFolder%",
+        "description": "%setting.themesFolder.help%",
+        "default": "公众号主题",
+        "scope": "synced"
       }
     ]
   },
@@ -74,6 +92,8 @@
       "hosts": [
         "api.weixin.qq.com"
       ]
-    }
-  }
+    },
+    "picker": true
+  },
+  "minApi": "2.2"
 }

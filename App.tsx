@@ -2,11 +2,13 @@
 // or sent to the account's draft box. This background follows the open
 // note and renders it; the panel (panels/Wechat.tsx) shows, copies and
 // asks to publish.
+import { host } from "nsh";
 import { call, commands, editor, panel, serve, settings, t, vault } from "atomd";
 // Ships manifest.json, the icon, the translations and the panel in the package.
 import "./atomd/assets";
-import { type ImageRef, type Warning, render } from "./src/render";
-import { DEFAULT_STYLE, type Style, readStyle } from "./src/style";
+import { type ImageRef, type Warning, fingerprint, render } from "./src/render";
+import { DEFAULT_STYLE, type Style, THEMES, type ThemeId, readStyle } from "./src/style";
+import { type Template, cssOf, paletteOf, parseTemplate } from "./src/template";
 import { GONE, LIMITS, Wechat, WechatError } from "./src/wechat";
 
 /** Where an image comes from, once resolved. */
@@ -25,10 +27,18 @@ export type Article = {
   digest: string;
   source: string;
   cover: string | null;
+  /** The cover is the article's first image, as no `cover` property picks one. */
+  coverAuto: boolean;
   /** The draft it was sent to, when it was. */
   draft: string | null;
   warnings: Warning[];
   words: number;
+  /** Where each block starts in `html` (and the last ends): the preview's
+   * places, which the editor's scroll is matched to. */
+  cuts: number[];
+  /** The note's own theme (its `wechat_theme`): a built-in theme's id or a
+   * template's file name; null when it uses the vault's. */
+  ownTheme: string | null;
 };
 
 export type PublishResult =
@@ -71,19 +81,93 @@ async function resolveImages(path: string, refs: ImageRef[]): Promise<Source[]> 
   });
 }
 
-async function coverPath(path: string, fm: Record<string, unknown>, images: Source[]): Promise<string | null> {
+/** The cover of note `path`: its `cover` property, else its first image. */
+async function coverOf(path: string, fm: Record<string, unknown>, images: Source[]): Promise<{ path: string | null; auto: boolean }> {
   const written = str(fm.cover);
   if (written && !/^https?:/i.test(written)) {
     const { links } = await call("atomd.vault.resolveLinks", { from: path, links: [linkTarget(written)] });
-    if (links[0]?.path) return links[0].path;
+    if (links[0]?.path) return { path: links[0].path, auto: false };
   }
-  return images.find((i): i is Extract<Source, { kind: "file" }> => i.kind === "file")?.path ?? null;
+  const first = images.find((i): i is Extract<Source, { kind: "file" }> => i.kind === "file");
+  return { path: first?.path ?? null, auto: true };
+}
+
+/** Makes vault image `cover` the open note's cover (its `cover` property),
+ * or its first image again with null. */
+async function setCover(cover: string | null) {
+  if (!openPath) return;
+  await call("atomd.vault.setFrontmatter", { path: openPath, ...(cover ? { set: { cover: `[[${cover}]]` } } : { remove: ["cover"] }) });
+  refresh(0);
+}
+
+// ------------------------------------------------------------ theme templates
+
+/** A theme template: a `.css` file in the themes folder, or a note there
+ * with ```css blocks (as note-to-mp and wechat-converter keep them). */
+export type ThemeFile = { name: string; path: string };
+
+const THEME_FILE = /\.(css|md|markdown)$/i;
+const DEFAULT_FOLDER = "公众号主题";
+let themeList: ThemeFile[] | null = null;
+const parsed = new Map<string, Template & { colors: string[] }>();
+
+async function themesFolder(): Promise<string> {
+  const s = await settings.get<{ themesFolder?: string }>();
+  return str(s.themesFolder).replace(/^\/+|\/+$/g, "") || DEFAULT_FOLDER;
+}
+
+async function themeFiles(): Promise<ThemeFile[]> {
+  if (themeList) return themeList;
+  const folder = await themesFolder();
+  const page = await vault.queryFiles({ where: { folder }, limit: 200 }).catch(() => null);
+  themeList = (page?.rows ?? [])
+    .filter((f) => THEME_FILE.test(f.path) && f.path.slice(0, f.path.lastIndexOf("/")) === folder)
+    .map((f) => ({ name: f.path.split("/").pop()!, path: f.path }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return themeList;
+}
+
+/** The themes folder's file called `name`, with or without its extension. */
+async function themeFile(name: string): Promise<ThemeFile | null> {
+  return (await themeFiles()).find((f) => f.name === name || f.name.replace(THEME_FILE, "") === name) ?? null;
+}
+
+async function templateOf(name: string | null): Promise<(Template & { colors: string[] }) | null> {
+  const file = name ? await themeFile(name) : null;
+  if (!file) return null;
+  let t = parsed.get(file.path);
+  if (!t) {
+    const f = await vault.read(file.path).catch(() => null);
+    const css = cssOf(file.path, f?.text ?? "");
+    t = { ...parseTemplate(css), colors: paletteOf(css) };
+    parsed.set(file.path, t);
+  }
+  return t;
+}
+
+// A note's own theme (`wechat_theme: 优雅`, or a template's name).
+const THEME_NAMES: Record<string, ThemeId> = {
+  classic: "classic", 经典: "classic", simple: "simple", 简洁: "simple", elegant: "elegant", 优雅: "elegant",
+  card: "card", 卡片: "card", ink: "ink", 墨韵: "ink", geek: "geek", 极客: "geek", fresh: "fresh", 清新: "fresh",
+};
+
+/** The look of note `fm`: its own theme or template, else the vault's. */
+async function lookOf(fm: Record<string, unknown>): Promise<{ style: Style; template: Template | null; own: string | null }> {
+  const own = str(fm.wechat_theme);
+  const builtin = THEME_NAMES[own.toLowerCase()];
+  if (builtin) return { style: { ...style, theme: builtin, template: null }, template: null, own: builtin };
+  const file = own ? await themeFile(own) : null;
+  if (file) return { style, template: await templateOf(file.name), own: file.name };
+  return { style, template: await templateOf(style.template), own: null };
 }
 
 /** `text` of note `path` as an article. */
 async function articleOf(path: string, text: string): Promise<Article> {
-  const r = render(text, style, labels());
-  const meta = await vault.readMetadata(path).catch(() => null);
+  const meta0 = await vault.readMetadata(path).catch(() => null);
+  const look = await lookOf(meta0?.frontmatter ?? {});
+  const r = render(text, look.style, labels(), look.template);
+  anchors = r.anchors;
+  const meta = meta0;
   const fm = meta?.frontmatter ?? {};
   const images = await resolveImages(path, r.images);
   const base = path.split("/").pop()!.replace(MARKDOWN, "");
@@ -95,10 +179,12 @@ async function articleOf(path: string, text: string): Promise<Article> {
     author: str(fm.author),
     digest: str(fm.digest) || str(fm.description) || str(fm.summary),
     source: str(fm.source),
-    cover: await coverPath(path, fm, images),
+    ...(await coverOf(path, fm, images).then((c) => ({ cover: c.path, coverAuto: c.auto }))),
     draft: str(fm[DRAFT_KEY]) || null,
     warnings: r.warnings,
     words: r.words,
+    cuts: r.cuts,
+    ownTheme: look.own,
   };
 }
 
@@ -118,13 +204,16 @@ function refresh(delay = 180) {
         }
         return;
       }
+      const switched = openPath !== doc.path;
       openPath = doc.path;
       try {
         current = await articleOf(doc.path, doc.text);
+        pairs = null;
       } catch (e) {
         console.error("render", e);
       }
       api.changed();
+      if (switched) setTimeout(() => void followNow(doc.path).catch(() => {}), 300);
     });
   }, delay);
 }
@@ -132,6 +221,110 @@ function refresh(delay = 180) {
 async function loadStyle() {
   style = readStyle(await call("atomd.storage.get", { key: "style", ...vaultScope }).catch(() => null));
 }
+
+// ------------------------------------------------------------ following the scroll
+
+// The editor's blocks matched to the preview's, in order: [editor position,
+// preview block]. Between two the scroll is interpolated, so a long list
+// (one block here, an item per block there) still moves smoothly. Made
+// when first needed after a render or an edit.
+let anchors: string[] = [];
+let pairs: [number, number][] | null = null;
+let docEnd = 0;
+/** When the preview last led: the editor's echo of it is not sent back. */
+let previewLed = 0;
+
+async function pairsOf(path: string): Promise<[number, number][]> {
+  if (pairs) return pairs;
+  const { blocks } = await call("atomd.editor.readTextBlocks", { path });
+  const out: [number, number][] = [];
+  let next = 0;
+  for (const b of blocks) {
+    const print = fingerprint(b.text).slice(0, 12);
+    if (print.length < 2) continue;
+    // A block of the editor's the preview doesn't have (the title) is
+    // skipped, and so is one of the preview's (an image) a few on.
+    for (let k = next; k < Math.min(anchors.length, next + 6); k++) {
+      if (anchors[k].startsWith(print)) {
+        out.push([b.from, k]);
+        next = k + 1;
+        break;
+      }
+    }
+  }
+  const last = blocks.at(-1);
+  docEnd = last ? last.from + last.text.length + 1 : 0;
+  pairs = out;
+  return out;
+}
+
+/** Interpolates `x` along `pairs` from side `a` to side `b` (0: editor, 1: preview). */
+function along(ps: [number, number][], x: number, a: 0 | 1, b: 0 | 1, end: [number, number]): number {
+  if (!ps.length || x <= ps[0][a]) return ps.length ? ps[0][b] * Math.max(0, x / Math.max(1, ps[0][a])) : 0;
+  for (let i = 0; i < ps.length; i++) {
+    const p = ps[i];
+    const q = ps[i + 1] ?? end;
+    if (x < q[a] || i === ps.length - 1) {
+      const f = q[a] > p[a] ? Math.min(1, (x - p[a]) / (q[a] - p[a])) : 0;
+      return p[b] + f * (q[b] - p[b]);
+    }
+  }
+  return end[b];
+}
+
+/** Scrolls the preview to where the editor shows `from`..`to` of note `path`. */
+async function follow(path: string, from: number, to: number) {
+  const ps = await pairsOf(path);
+  const blocks = anchors.length;
+  // At the very top or bottom, the preview's too.
+  const at = from <= 1 ? -1 : to >= docEnd - 1 ? blocks : along(ps, from, 0, 1, [docEnd, blocks]);
+  panel.post({ scroll: at });
+}
+
+host.on<{ path: string; from: number; to: number }>("atomd.editor.visibleRangeChanged", (d) => {
+  if (!current || d.path !== openPath || Date.now() - previewLed < 350) return;
+  void follow(d.path, d.from, d.to).catch(() => {});
+});
+
+/** A note just shown: the preview starts where its editor is. */
+async function followNow(path: string) {
+  const r = await call("atomd.editor.getVisibleRange", { path }).catch(() => null);
+  if (r) await follow(path, r.from, r.to);
+}
+
+/** The preview scrolled to block `at` (a fraction in between): the editor follows. */
+async function previewScrolled(at: number) {
+  if (!current || !openPath) return;
+  previewLed = Date.now();
+  const ps = await pairsOf(openPath);
+  const pos = at < 0 ? 0 : Math.round(along(ps, at, 1, 0, [docEnd, anchors.length]));
+  await call("atomd.editor.scrollTo", { path: openPath, pos: Math.max(0, Math.min(pos, Math.max(0, docEnd - 1))) }).catch(() => {});
+}
+
+/** A new template: what it may hold, and a start. */
+const STARTER = `/* 公众号主题模板：写 CSS，选择器用元素名，样式会写进每个元素里。
+   能用的元素：h1–h6、p、strong、em、a、code、pre（代码块）、blockquote（引用和提示块）、
+   ul、ol、li、table、th、td、img、figure、figcaption、hr、mark。
+   标题里还有 .prefix、.content、.suffix（mdnice 主题的写法），也能用 ::before 和 ::after。
+   微信不支持的（:hover、@media、position 等）会自动跳过。 */
+
+h2 {
+  text-align: center;
+}
+
+h2 .content {
+  display: inline-block;
+  padding: 2px 12px;
+  color: #ffffff;
+  background: #0f4c81;
+  border-radius: 4px;
+}
+
+blockquote {
+  border-left: 4px solid #0f4c81;
+  background: #f6f8fa;
+}
+`;
 
 // ------------------------------------------------------------ publishing
 
@@ -264,18 +457,91 @@ export const api = serve({
     refresh(0);
     return null;
   },
+  /** Gives the open note its own theme (a built-in theme's id or a
+   * template's file name), or back to the vault's with null. */
+  setNoteTheme: async (name: string | null) => {
+    if (!openPath) return null;
+    const own = name === null ? null : THEMES.includes(name as ThemeId) ? t(`theme.${name}`) : name.replace(THEME_FILE, "");
+    await call("atomd.vault.setFrontmatter", { path: openPath, ...(own === null ? { remove: ["wechat_theme"] } : { set: { wechat_theme: own } }) });
+    refresh(0);
+    return null;
+  },
+  /** Makes vault image `path` the cover; null: the first image again. */
+  setCover: async (path: string | null) => {
+    await setCover(path);
+    return null;
+  },
+  /** Keeps image `data` (base64) picked from the device as an attachment of
+   * the open note, and makes it the cover. */
+  addCover: async (image: { name: string; data: string; mime?: string }) => {
+    if (!openPath) return null;
+    const { path } = await call("atomd.vault.attach", { to: openPath, name: image.name, data: image.data, mime: image.mime });
+    await setCover(path);
+    return path;
+  },
+  /** The templates in the themes folder, and the folder. */
+  themes: async () => ({
+    folder: await themesFolder(),
+    files: await Promise.all((await themeFiles()).map(async (f) => ({ ...f, colors: (await templateOf(f.name))?.colors ?? [] }))),
+  }),
+  /** Makes a template in the themes folder from `css` (a starter when
+   * none), picks it and opens it. */
+  newTheme: async (css?: string) => {
+    const folder = await themesFolder();
+    const names = new Set((await themeFiles()).map((f) => f.name));
+    const stem = css ? t("theme.imported") : t("theme.mine");
+    let name = `${stem}.css`;
+    for (let n = 2; names.has(name); n++) name = `${stem} ${n}.css`;
+    const path = `${folder}/${name}`;
+    await call("atomd.vault.createFolder", { path: folder }).catch(() => {});
+    await vault.create(path, { text: css?.trim() ? `${css.trim()}\n` : STARTER });
+    themeList = null;
+    style = readStyle({ ...style, template: name });
+    await call("atomd.storage.set", { key: "style", value: style, ...vaultScope });
+    if (!css) await call("atomd.workspace.openFile", { path });
+    refresh(0);
+    return style;
+  },
+  /** Opens the template in use. */
+  /** Opens template `name` (the vault's when none) for editing. */
+  editTheme: async (name?: string) => {
+    const file = await themeFile(name ?? style.template ?? "");
+    if (file) await call("atomd.workspace.openFile", { path: file.path });
+    return null;
+  },
   hasAccount: async () => {
     const s = await settings.get<{ appId?: string; appSecret?: string }>();
     return Boolean(str(s.appId) && str(s.appSecret));
   },
   publish,
+  previewScrolled,
   openBackend: () => call("atomd.app.openUrl", { url: "https://mp.weixin.qq.com/" }),
 });
 
 editor.onFileChanged(() => refresh(0));
-editor.onEdited(() => refresh());
-vault.onChanged(() => {
-  if (openPath) refresh(400);
+editor.onEdited(() => {
+  pairs = null;
+  refresh();
+});
+vault.onChanged((batch) => {
+  // A template saved shows at once, as wechat-converter's does.
+  void themesFolder().then((folder) => {
+    const inside = (p?: string) => !!p && p.startsWith(`${folder}/`);
+    if (batch.all || batch.changes.some((c) => inside(c.path) || inside(c.from))) {
+      themeList = null;
+      parsed.clear();
+      api.changed();
+      refresh(150);
+    } else if (openPath) refresh(400);
+  });
+});
+
+settings.onChanged((key) => {
+  if (key !== "themesFolder") return;
+  themeList = null;
+  parsed.clear();
+  api.changed();
+  refresh(0);
 });
 
 commands.onInvoked((id) => {

@@ -1358,6 +1358,10 @@ export interface HostCalls {
    * @since API 2.0
    */
   "atomd.pdf.deleteMark": { data: { path: string; id: string; ifHash?: string }; result: { hash: string } };
+  /** Scrolls the open note.
+   * @since API 2.2
+   */
+  "atomd.editor.scrollTo": { data: { path: string; pos: number; align?: "start" | "center" }; result: null };
 }
 
 /** Posts (`host.post(name, data)`), without a result. */

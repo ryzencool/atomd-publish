@@ -13,22 +13,32 @@
         "api.weixin.qq.com"
       ]
     },
+    "picker": true,
     "host": [
       "atomd.app.openUrl",
       "atomd.dialog.confirm",
+      "atomd.dialog.pick",
+      "atomd.editor.getVisibleRange",
       "atomd.editor.read",
+      "atomd.editor.readTextBlocks",
+      "atomd.editor.scrollTo",
       "atomd.panel.post",
       "atomd.settings.get",
       "atomd.storage.get",
       "atomd.storage.set",
       "atomd.toast.show",
+      "atomd.vault.attach",
+      "atomd.vault.create",
+      "atomd.vault.createFolder",
+      "atomd.vault.queryFiles",
       "atomd.vault.read",
       "atomd.vault.readMetadata",
       "atomd.vault.resolveLinks",
       "atomd.vault.setFrontmatter",
       "atomd.view.open",
       "atomd.view.render",
-      "atomd.view.setState"
+      "atomd.view.setState",
+      "atomd.workspace.openFile"
     ]
   },
   "resolve": {

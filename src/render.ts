@@ -15,7 +15,9 @@
 
 import { Marked, type Token, type Tokens, type TokenizerExtension } from "marked";
 import { CODE_THEMES, highlight } from "./highlight";
+import { type Template, applyTemplate, rootStyle } from "./template";
 import { CODE_FONT, FONT_STACKS, type Style, tint } from "./style";
+import { LOOKS, px } from "./themes";
 
 /** An image the article shows, by where it is written. */
 export type ImageRef = {
@@ -26,7 +28,7 @@ export type ImageRef = {
   alt: string;
 };
 
-export type Warning = "math" | "mermaid" | "embed" | "html";
+export type Warning = "math" | "mermaid" | "embed" | "html" | "template";
 
 export type Rendered = {
   /** The article, images as `{{img:N}}` (N an index of `images`). */
@@ -38,7 +40,18 @@ export type Rendered = {
   warnings: Warning[];
   /** Characters of text (CJK each, other words each). */
   words: number;
+  /** Where each block of the note starts in `html`, and where the last
+   * ends: what the preview wraps to follow the editor's scroll. */
+  cuts: number[];
+  /** Each block's first words, letters and digits only (`fingerprint`):
+   * what finds it among the editor's blocks. */
+  anchors: string[];
 };
+
+/** `text`'s first letters and digits, lowercased: a block's fingerprint,
+ * the same for its Markdown as shown in the editor and its HTML. */
+export const fingerprint = (text: string) =>
+  text.replace(/<[^>]*>/g, "").replace(/&[a-z]+;|&#\d+;/g, "").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase().slice(0, 32);
 
 export type Labels = { links: string; notes: string };
 
@@ -119,7 +132,12 @@ type Ctx = {
   notes: Map<string, number>;
   defs: Map<string, Token[]>;
   warnings: Set<Warning>;
+  /** A theme template is written over it: elements say what they stand for. */
+  marks: boolean;
 };
+
+/** ` data-r="role"` when a template will read it (`src/template.ts`). */
+const role = (c: Ctx, r: string, classes?: string) => (c.marks ? ` data-r="${r}"${classes ? ` data-c="${classes}"` : ""}` : "");
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 export const attr = (s: string) => esc(s).replace(/"/g, "&quot;");
@@ -129,7 +147,6 @@ const css = (o: Record<string, string | number | null | undefined | false>) =>
     // Inside style="…": a font's quotes are single.
     .map(([k, v]) => `${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}:${String(v).replace(/"/g, "'")}`)
     .join(";");
-const px = (n: number) => `${Math.round(n)}px`;
 
 /** The base of every run of text, written on each (WeChat measures text by its own element). */
 function textCss(c: Ctx, size = c.s.size, more: Record<string, string | number | null | false | undefined> = {}) {
@@ -144,49 +161,19 @@ function textCss(c: Ctx, size = c.s.size, more: Record<string, string | number |
 
 const gapOf = (c: Ctx) => c.s.size * 1.5 * c.s.gap;
 
-// Each theme's headings, quote boxes and bold.
+/** Heading `depth` in the theme's look. */
 function heading(c: Ctx, depth: number, inner: string): string {
   const { s } = c;
-  const g = gapOf(c);
-  const t = s.theme;
+  const look = LOOKS[s.theme];
   const size = [0, 1.35, 1.2, 1.1, 1, 1, 1][depth] * s.size;
   const base = { fontSize: px(size), lineHeight: 1.5, fontWeight: "bold", letterSpacing: "0.05em", color: c.text };
-  let style: Record<string, string | number>;
-  if (t === "classic") {
-    style = [
-      {},
-      { ...base, display: "table", margin: `${px(g * 2)} auto ${px(g)}`, padding: "0 1em 6px", borderBottom: `2px solid ${s.color}`, textAlign: "center" },
-      { ...base, display: "table", margin: `${px(g * 2.4)} auto ${px(g * 1.2)}`, padding: "2px 0.6em", background: s.color, color: "#ffffff", borderRadius: "4px", textAlign: "center" }, // atomd-allow-color
-      { ...base, margin: `${px(g * 1.6)} 0 ${px(g * 0.7)}`, paddingLeft: "10px", borderLeft: `4px solid ${s.color}` },
-      { ...base, margin: `${px(g * 1.4)} 0 ${px(g * 0.6)}`, color: s.color },
-    ][Math.min(depth, 4)];
-  } else if (t === "simple") {
-    style = [
-      {},
-      { ...base, margin: `${px(g * 2)} 0 ${px(g)}` },
-      { ...base, margin: `${px(g * 1.8)} 0 ${px(g * 0.8)}`, color: s.color },
-      { ...base, margin: `${px(g * 1.4)} 0 ${px(g * 0.6)}` },
-      { ...base, margin: `${px(g * 1.2)} 0 ${px(g * 0.5)}`, color: "#666666" }, // atomd-allow-color
-    ][Math.min(depth, 4)];
-  } else {
-    style = [
-      {},
-      { ...base, fontWeight: 600, letterSpacing: "0.15em", color: s.color, textAlign: "center", margin: `${px(g * 2)} 0 ${px(g * 1.2)}`, paddingBottom: "8px", borderBottom: `1px solid ${tint(s.color, 0.35)}` },
-      { ...base, fontWeight: 600, display: "table", margin: `${px(g * 2.2)} auto ${px(g * 1.1)}`, padding: "4px 1em", color: s.color, borderTop: `1px solid ${s.color}`, borderBottom: `1px solid ${s.color}`, textAlign: "center" },
-      { ...base, fontWeight: 600, margin: `${px(g * 1.6)} 0 ${px(g * 0.7)}`, color: s.color },
-      { ...base, fontWeight: 600, margin: `${px(g * 1.3)} 0 ${px(g * 0.5)}`, color: "#555555" }, // atomd-allow-color
-    ][Math.min(depth, 4)];
-  }
-  return `<h${depth} style="${css(style)}">${inner}</h${depth}>`;
+  const style = look.heading(depth, base, s.color, gapOf(c));
+  // mdnice's themes draw a heading's parts: its prefix, text and suffix.
+  const body = c.marks ? `<span data-c="prefix"></span><span data-c="content">${inner}</span><span data-c="suffix"></span>` : look.dress ? look.dress(Math.min(depth, 4), inner, s.color) : inner;
+  return `<h${depth} style="${css(style)}">${body}</h${depth}>`;
 }
 
-function boxCss(c: Ctx, accent = c.s.color): string {
-  const g = gapOf(c);
-  const t = c.s.theme;
-  if (t === "simple") return css({ margin: `0 0 ${px(g)}`, padding: "2px 0 2px 14px", borderLeft: "3px solid #dddddd" });
-  if (t === "elegant") return css({ margin: `0 0 ${px(g)}`, padding: "14px 18px", background: tint(accent, 0.05), borderLeft: `3px solid ${tint(accent, 0.5)}`, borderRadius: "8px" });
-  return css({ margin: `0 0 ${px(g)}`, padding: "12px 16px", background: tint(accent, 0.06), borderLeft: `4px solid ${accent}`, borderRadius: "6px" });
-}
+const boxCss = (c: Ctx, accent = c.s.color) => css(LOOKS[c.s.theme].box(accent, gapOf(c)));
 
 const CALLOUTS: Record<string, { icon: string; color?: string }> = {
   note: { icon: "📝" }, info: { icon: "ℹ️" }, tip: { icon: "💡", color: "#009874" }, hint: { icon: "💡", color: "#009874" }, // atomd-allow-color
@@ -210,8 +197,7 @@ function inlineToken(c: Ctx, t: Token): string {
     case "escape":
       return esc((t as Tokens.Escape).text);
     case "strong": {
-      const color = s.theme === "simple" ? c.text : s.color;
-      return `<strong style="${css({ fontWeight: "bold", color })}">${inlines(c, (t as Tokens.Strong).tokens)}</strong>`;
+      return `<strong style="${css(LOOKS[s.theme].strong(s.color, c.text))}">${inlines(c, (t as Tokens.Strong).tokens)}</strong>`;
     }
     case "em":
       return `<em style="font-style:italic">${inlines(c, (t as Tokens.Em).tokens)}</em>`;
@@ -222,7 +208,7 @@ function inlineToken(c: Ctx, t: Token): string {
     case "br":
       return "<br>";
     case "mark":
-      return `<span style="${css({ background: tint(s.color, 0.18), padding: "0 2px", borderRadius: "2px" })}">${inlines(c, (t as any).tokens)}</span>`;
+      return `<span${role(c, "mark")} style="${css({ background: tint(s.color, 0.18), padding: "0 2px", borderRadius: "2px" })}">${inlines(c, (t as any).tokens)}</span>`;
     case "link":
       return link(c, t as Tokens.Link);
     case "image": {
@@ -258,21 +244,21 @@ function inlineToken(c: Ctx, t: Token): string {
 function link(c: Ctx, t: Tokens.Link): string {
   const s = c.s;
   const inner = inlines(c, t.tokens);
-  const color = s.theme === "simple" ? "#576b95" : s.color; // atomd-allow-color
+  const color = LOOKS[s.theme].link(s.color);
   if (MP_HOST.test(t.href)) {
     return `<a href="${attr(t.href)}" style="${css({ color, textDecoration: "none", borderBottom: `1px solid ${tint(color, 0.5)}` })}">${inner}</a>`;
   }
   if (!/^https?:\/\//i.test(t.href)) return inner;
   const plain = t.text.trim();
   if (!s.linkNotes || plain === t.href || plain === t.href.replace(/^https?:\/\//, "")) {
-    return `<span style="${css({ color, wordBreak: "break-all" })}">${inner}</span>`;
+    return `<span${role(c, "a")} style="${css({ color, wordBreak: "break-all" })}">${inner}</span>`;
   }
   let n = c.links.findIndex((l) => l.url === t.href) + 1;
   if (!n) {
     c.links.push({ text: plain, url: t.href });
     n = c.links.length;
   }
-  return `<span style="color:${color}">${inner}</span><sup style="${css({ color, fontSize: "0.75em", lineHeight: 0 })}">[${n}]</sup>`;
+  return `<span${role(c, "a")} style="color:${color}">${inner}</span><sup style="${css({ color, fontSize: "0.75em", lineHeight: 0 })}">[${n}]</sup>`;
 }
 
 /** An image, `{{img:N}}` for its source; `block`: alone on its line, with a caption. */
@@ -343,7 +329,7 @@ function code(c: Ctx, t: Tokens.Code): string {
     display: "block", whiteSpace: "nowrap", fontFamily: CODE_FONT, fontSize: "13px", lineHeight: 1.75, // atomd-allow-font
     color: palette.text, background: "none", letterSpacing: 0,
   });
-  return `<section style="${box}">${dots}<section style="${scroller}"><code style="${codeCss}">${lines}</code></section></section>`;
+  return `<section${role(c, "pre", "code-block")} style="${box}">${dots}<section style="${scroller}"><code style="${codeCss}">${lines}</code></section></section>`;
 }
 
 function list(c: Ctx, t: Tokens.List, level: number): string {
@@ -351,7 +337,7 @@ function list(c: Ctx, t: Tokens.List, level: number): string {
   const widest = String(start + t.items.length - 1).length;
   const w = t.ordered ? 0.6 * widest + 0.8 : 1.2;
   const g = gapOf(c);
-  return t.items
+  const rows = t.items
     .map((item, i) => {
       let marker: string;
       if (item.task) marker = item.checked ? "☑" : "☐";
@@ -365,11 +351,13 @@ function list(c: Ctx, t: Tokens.List, level: number): string {
         .map((b) => (b.type === "list" ? list(c, b as Tokens.List, level + 1) : block(c, b, level)))
         .join("");
       const markerCss = css({ display: "inline-block", width: `${w}em`, textIndent: 0, color: t.ordered ? c.s.color : c.s.color, fontWeight: t.ordered ? "bold" : null });
-      const row = `<section style="${textCss(c, c.s.size, { margin: `0 0 ${px(g * 0.35)}`, paddingLeft: `${w}em`, textIndent: `-${w}em`, textAlign: c.s.justify ? "justify" : null })}"><span style="${markerCss}">${marker}</span>${lead}</section>`;
+      const row = `<section${role(c, "li")} style="${textCss(c, c.s.size, { margin: `0 0 ${px(g * 0.35)}`, paddingLeft: `${w}em`, textIndent: `-${w}em`, textAlign: c.s.justify ? "justify" : null })}"><span style="${markerCss}">${marker}</span>${lead}</section>`;
       const children = after ? `<section style="${css({ paddingLeft: `${w}em` })}">${after}</section>` : "";
       return row + children;
     })
-    .join("") + (level === 0 ? `<section style="${css({ height: px(g * 0.65), lineHeight: 0, fontSize: 0 })}">&nbsp;</section>` : "");
+    .join("");
+  const wrapped = c.marks ? `<section${role(c, t.ordered ? "ol" : "ul")}>${rows}</section>` : rows;
+  return wrapped + (level === 0 ? `<section style="${css({ height: px(g * 0.65), lineHeight: 0, fontSize: 0 })}">&nbsp;</section>` : "");
 }
 
 function table(c: Ctx, t: Tokens.Table): string {
@@ -389,7 +377,7 @@ function table(c: Ctx, t: Tokens.Table): string {
 function blockquote(c: Ctx, t: Tokens.Blockquote, level: number): string {
   const m = /^\[!([\w-]+)\]([+-])?[ \t]*([^\n]*)(?:\n|$)/.exec(t.text);
   const inner = (tokens: Token[]) => trimLastGap(tokens.map((b) => block(c, b, level)).join(""));
-  if (!m) return `<section style="${boxCss(c)}">${inner(t.tokens)}</section>`;
+  if (!m) return `<section${role(c, "blockquote")} style="${boxCss(c)}">${inner(t.tokens)}</section>`;
   const kind = m[1].toLowerCase();
   const look = CALLOUTS[kind] ?? { icon: "📌" };
   const accent = look.color ?? c.s.color;
@@ -399,7 +387,7 @@ function blockquote(c: Ctx, t: Tokens.Blockquote, level: number): string {
   const head = `<p style="${textCss(c, c.s.size, { margin: rest.trim() ? `0 0 ${px(gapOf(c) * 0.5)}` : 0, fontWeight: "bold", color: accent })}">${look.icon} ${inlines(c, titleTokens)}</p>`;
   const tokens = rest.trim() ? marked.lexer(rest) : [];
   collectDefs(c, tokens);
-  return `<section style="${boxCss(c, accent)}">${head}${inner(tokens)}</section>`;
+  return `<section${role(c, "blockquote", `callout callout-${kind}`)} style="${boxCss(c, accent)}">${head}${inner(tokens)}</section>`;
 }
 
 /** `html` with no space under its last block: a box's own padding ends it. */
@@ -430,7 +418,7 @@ function block(c: Ctx, t: Token, level = 0): string {
     case "table":
       return table(c, t as Tokens.Table);
     case "hr":
-      return `<hr style="${css({ margin: `${px(gapOf(c) * 1.5)} 0`, border: 0, borderTop: `1px solid ${c.s.theme === "simple" ? "#e5e5e5" : tint(c.s.color, 0.3)}`, height: 0 })}">`; // atomd-allow-color
+      return `<hr style="${css({ margin: `${px(gapOf(c) * 1.5)} 0`, border: 0, borderTop: `1px solid ${LOOKS[c.s.theme].rule(c.s.color)}`, height: 0 })}">`;
     case "html":
       return clean((t as Tokens.HTML).text, c);
     case "bmath":
@@ -453,10 +441,10 @@ function endnotes(c: Ctx, labels: Labels): string {
   let out = "";
   const notes = [...c.notes].filter(([id]) => c.defs.has(id));
   if (notes.length) {
-    out += `<section style="${wrap}">${title(labels.notes)}${notes.map(([id, n]) => small(`[${n}] ${inlines(c, c.defs.get(id))}`)).join("")}</section>`;
+    out += `<section${role(c, "section", "footnotes")} style="${wrap}">${title(labels.notes)}${notes.map(([id, n]) => small(`[${n}] ${inlines(c, c.defs.get(id))}`)).join("")}</section>`;
   }
   if (c.links.length) {
-    out += `<section style="${wrap}">${title(labels.links)}${c.links.map((l, i) => small(`[${i + 1}] ${esc(l.text)}: <span style="font-style:italic">${esc(l.url)}</span>`)).join("")}</section>`;
+    out += `<section${role(c, "section", "footnotes")} style="${wrap}">${title(labels.links)}${c.links.map((l, i) => small(`[${i + 1}] ${esc(l.text)}: <span style="font-style:italic">${esc(l.url)}</span>`)).join("")}</section>`;
   }
   return out;
 }
@@ -469,10 +457,13 @@ export function countWords(text: string): number {
 }
 
 /** The note `md` as a WeChat article in style `s`. */
-export function render(md: string, s: Style, labels: Labels): Rendered {
+export function render(md: string, style: Style, labels: Labels, template: Template | null = null): Rendered {
+  // A template draws over the plainest of the themes.
+  const s: Style = template ? { ...style, theme: "simple" } : style;
   const c: Ctx = {
     s,
-    text: s.theme === "simple" ? "#333333" : "#3f3f3f", // atomd-allow-color
+    marks: !!template,
+    text: LOOKS[s.theme].text,
     images: [],
     links: [],
     notes: new Map(),
@@ -487,14 +478,28 @@ export function render(md: string, s: Style, labels: Labels): Rendered {
     title = (tokens[first] as Tokens.Heading).text.trim();
     tokens.splice(first, 1);
   }
-  const inner = tokens.map((t) => block(c, t)).join("") + endnotes(c, labels);
+  const written = tokens.map((t) => block(c, t)).filter(Boolean);
+  const notes = endnotes(c, labels);
+  if (notes) written.push(notes);
+  const parts = template ? written.map((p) => applyTemplate(p, template)) : written;
+  if (template?.skipped) c.warnings.add("template");
   const root = css({
     fontFamily: FONT_STACKS[s.font], fontSize: px(s.size), lineHeight: s.lineHeight, color: c.text, // atomd-allow-font
     wordBreak: "break-word", overflowWrap: "break-word", textAlign: s.justify ? "justify" : "left",
   });
   const text = body(md).replace(/```[\s\S]*?```/g, "").replace(/[#>*_`~\-[\]()!|=]/g, " ");
+  const head = `<section style="${rootStyle(root, template)}">`;
+  const cuts: number[] = [];
+  let at = head.length;
+  for (const p of parts) {
+    cuts.push(at);
+    at += p.length;
+  }
+  cuts.push(at);
   return {
-    html: `<section style="${root}">${inner}</section>`,
+    html: `${head}${parts.join("")}</section>`,
+    cuts,
+    anchors: parts.map(fingerprint),
     images: c.images,
     title,
     warnings: [...c.warnings],

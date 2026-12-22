@@ -1,7 +1,7 @@
 // How an article looks: one theme of headings and boxes, and a few knobs
 // over it. Plain JSON, kept with the vault and read by the renderer alone.
 
-export type ThemeId = "classic" | "simple" | "elegant";
+export type ThemeId = "classic" | "simple" | "elegant" | "card" | "ink" | "geek" | "fresh";
 export type FontId = "sans" | "serif" | "mono";
 
 export type Style = {
@@ -24,9 +24,12 @@ export type Style = {
   justify: boolean;
   /** An image's alt text shows under it. */
   captions: boolean;
+  /** A theme template of the themes folder, by file name (`橙心.css`),
+   * drawn over the plain theme; null: the theme alone. */
+  template: string | null;
 };
 
-export const THEMES: ThemeId[] = ["classic", "simple", "elegant"];
+export const THEMES: ThemeId[] = ["classic", "simple", "elegant", "card", "ink", "geek", "fresh"];
 export const FONTS: FontId[] = ["sans", "serif", "mono"];
 export const SIZES = [14, 15, 16, 17, 18];
 export const LINE_HEIGHTS = [1.5, 1.65, 1.75, 1.9, 2.05];
@@ -59,6 +62,7 @@ export const DEFAULT_STYLE: Style = {
   indent: false,
   justify: false,
   captions: true,
+  template: null,
 };
 
 export const FONT_STACKS: Record<FontId, string> = {
@@ -90,6 +94,7 @@ export function readStyle(s: unknown): Style {
     indent: bool(o.indent, d.indent),
     justify: bool(o.justify, d.justify),
     captions: bool(o.captions, d.captions),
+    template: typeof o.template === "string" && o.template && !/[/\\]/.test(o.template) ? o.template : null,
   };
 }
 

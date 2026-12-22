@@ -3,7 +3,8 @@ import { fakeAtomd } from "atomd/test";
 import en from "./i18n/en.json";
 import type { Article, PublishResult } from "./App";
 import { render } from "./src/render";
-import { DEFAULT_STYLE } from "./src/style";
+import { DEFAULT_STYLE, THEMES } from "./src/style";
+import { cssOf, parseTemplate } from "./src/template";
 
 const labels = { links: "Links", notes: "Notes" };
 
@@ -46,7 +47,7 @@ test("keeps links to WeChat articles as links, and images as slots", () => {
   expect(r.html).toContain("{{img:1}}");
 });
 
-function vaultWith(files: Record<string, string>) {
+function vaultWith(files: Record<string, string>, extra: Record<string, (d: never) => unknown> = {}) {
   const stored = new Map<string, unknown>();
   const frontmatter: { path: string; set: Record<string, unknown>; remove?: string[] }[] = [];
   const atomd = fakeAtomd(files, {
@@ -63,6 +64,7 @@ function vaultWith(files: Record<string, string>) {
         frontmatter.push(d);
         return null;
       },
+      ...extra,
     } as never,
   });
   return { atomd, stored, frontmatter };
@@ -117,4 +119,124 @@ test("asks for an account before it publishes", async () => {
   expect(await atomd.ask(app, "hasAccount", undefined, "article")).toBe(false);
   const r = (await atomd.ask(app, "publish", undefined, "article")) as PublishResult;
   expect(r).toEqual({ ok: false, error: "account" });
+});
+
+test("cuts the article into its blocks, each with a fingerprint", () => {
+  const r = render("Alpha **one**.\n\n## Beta\n\n- x\n- y", DEFAULT_STYLE, labels);
+  expect(r.cuts.length).toBe(r.anchors.length + 1);
+  const inner = r.html.slice(r.cuts[0], r.cuts.at(-1));
+  expect(r.cuts.slice(0, -1).map((c, i) => r.html.slice(c, r.cuts[i + 1])).join("")).toBe(inner);
+  expect(r.anchors).toEqual(["alphaone", "beta", "xy"]);
+});
+
+test("scrolls the editor to the block the preview shows", async () => {
+  const scrolled: number[] = [];
+  const { atomd } = vaultWith({ "Post.md": "# T\n\nAlpha one.\n\nBeta two.\n\nGamma three." }, {
+    "atomd.editor.readTextBlocks": () => ({
+      version: 1,
+      blocks: [{ from: 0, type: "h1", text: "T" }, { from: 3, type: "text", text: "Alpha one." }, { from: 15, type: "text", text: "Beta two." }, { from: 26, type: "text", text: "Gamma three." }],
+    }),
+    "atomd.editor.scrollTo": (d: { pos: number }) => {
+      scrolled.push(d.pos);
+      return null;
+    },
+  });
+  using app = await open("./App.tsx", { host: atomd.host });
+  await atomd.editorChanged(app, "Post.md");
+  await article(atomd, app, () => true);
+  await atomd.ask(app, "previewScrolled", 1, "article");
+  await atomd.ask(app, "previewScrolled", 1.5, "article");
+  await atomd.ask(app, "previewScrolled", -1, "article");
+  expect(scrolled).toEqual([15, 21, 0]);
+});
+
+const MDNICE = `
+#nice { --main: #ff6827; }
+#nice h2 .content { color: var(--main); }
+#nice h2::before { content: "\\2740 "; color: var(--main); }
+#nice blockquote { background: #fff9f9; }
+#nice p { font-size: 15px !important; }
+#nice ul li { color: #cc0000; }
+#nice a:hover { color: blue; }
+@media (max-width: 600px) { #nice p { color: green; } }
+#nice code { color: #ff0000; }
+#nice pre code { font-size: 12px; }
+#nice h3 { position: fixed; }
+`;
+
+test("writes a theme template's rules onto the elements, as WeChat keeps them", () => {
+  const theme = parseTemplate(MDNICE);
+  const r = render("## Part\n\nText `x`.\n\n> quote\n\n- one\n\n```js\nlet a;\n```", DEFAULT_STYLE, labels, theme);
+  expect(r.html).not.toMatch(/\sdata-[\w-]+=/);
+  expect(r.html).toContain('<span style="color:#ff6827">Part</span>');
+  expect(r.html).toMatch(/<h2 [^>]*><span style="color:#ff6827">\u2740<\/span>/); // CSS eats the space after an escape
+  expect(r.html).toMatch(/<section style="[^"]*background:#fff9f9[^"]*"><p/);
+  expect(r.html).toMatch(/<p style="[^"]*font-size:15px/);
+  expect(r.html).toMatch(/<section style="[^"]*color:#cc0000[^"]*"><span/);
+  expect(r.html).toMatch(/<code style="[^"]*color:#ff0000[^"]*">x<\/code>/);
+  expect(r.html).toMatch(/<code style="[^"]*font-size:12px/);
+  expect(r.html).not.toContain("green");
+  expect(r.html).not.toContain("position");
+  // :hover, @media and position were left out, and said so.
+  expect(theme.skipped).toBe(3);
+  expect(r.warnings).toContain("template");
+});
+
+test("reads a theme note's css blocks", () => {
+  expect(cssOf("t.md", "# Mine\n\n```css\nh2 { color: red; }\n```\n\ntext\n\n```css\np { margin: 0; }\n```\n")).toBe("h2 { color: red; }\n\np { margin: 0; }\n");
+  expect(cssOf("t.css", "h2{}")).toBe("h2{}");
+});
+
+test("draws with the template picked from the themes folder, or the note's own theme", async () => {
+  const { atomd } = vaultWith(
+    { "Post.md": "## Part\n\nText.", "公众号主题/橙心.css": "h2 .content { color: #ff6827; }", "公众号主题/notes.txt": "" },
+    { "atomd.vault.queryFiles": () => ({ rows: [{ path: "公众号主题/橙心.css" }, { path: "公众号主题/notes.txt" }], cursor: null }) },
+  );
+  using app = await open("./App.tsx", { host: atomd.host });
+  await atomd.editorChanged(app, "Post.md");
+  await article(atomd, app, () => true);
+  const themes = (await atomd.ask(app, "themes", undefined, "article")) as { folder: string; files: { name: string; path: string }[] };
+  expect(themes).toEqual({ folder: "公众号主题", files: [{ name: "橙心.css", path: "公众号主题/橙心.css", colors: ["#ff6827"] }] });
+  await atomd.ask(app, "setStyle", { template: "橙心.css" }, "article");
+  await article(atomd, app, (a) => a.html.includes("#ff6827"));
+  // The note says otherwise: its own theme wins.
+  atomd.metadata.set("Post.md", { frontmatter: { wechat_theme: "优雅" } } as never);
+  await atomd.editorEdited(app, "Post.md");
+  const a = await article(atomd, app, (a) => !a.html.includes("#ff6827"));
+  expect(a.html).not.toContain("#ff6827");
+  expect(a.ownTheme).toBe("elegant");
+});
+
+test("picks the cover: one of the note's images, one from the device, or the first again", async () => {
+  const attached: unknown[] = [];
+  const { atomd, frontmatter } = vaultWith(
+    { "Post.md": "![](a.png)\n\n![](b.png)", "a.png": "", "b.png": "" },
+    { "atomd.vault.attach": (d: never) => (attached.push(d), { path: "assets/cover.jpg", link: "cover.jpg", markdown: "![](cover.jpg)" }) },
+  );
+  using app = await open("./App.tsx", { host: atomd.host });
+  await atomd.editorChanged(app, "Post.md");
+  const a = await article(atomd, app, () => true);
+  expect([a.cover, a.coverAuto]).toEqual(["a.png", true]);
+  await atomd.ask(app, "setCover", "b.png", "article");
+  expect(frontmatter.at(-1)).toEqual({ path: "Post.md", set: { cover: "[[b.png]]" } });
+  expect(await atomd.ask(app, "addCover", { name: "IMG_1.jpg", data: "AAAA", mime: "image/jpeg" }, "article")).toBe("assets/cover.jpg");
+  expect(attached).toEqual([{ to: "Post.md", name: "IMG_1.jpg", data: "AAAA", mime: "image/jpeg" }]);
+  expect(frontmatter.at(-1)).toEqual({ path: "Post.md", set: { cover: "[[assets/cover.jpg]]" } });
+  await atomd.ask(app, "setCover", null, "article");
+  expect(frontmatter.at(-1)).toEqual({ path: "Post.md", remove: ["cover"] });
+});
+
+test("draws every built-in theme in WeChat's inline styles", () => {
+  const md = "Intro.\n\n# One\n\n## Two\n\n### Three\n\n#### Four\n\n> quote **bold** [l](https://mp.weixin.qq.com/s/x)\n\n---";
+  const seen = new Set<string>();
+  for (const theme of THEMES) {
+    const r = render(md, { ...DEFAULT_STYLE, theme }, labels);
+    expect(r.html).not.toMatch(/class=|<style|::|gradient/);
+    expect(r.html).toMatch(/<h2 style="[^"]+">/);
+    seen.add(r.html);
+  }
+  // Each looks its own.
+  expect(seen.size).toBe(THEMES.length);
+  expect(render("## Two", { ...DEFAULT_STYLE, theme: "geek" }, labels).html).toContain("##&nbsp;</span>Two");
+  expect(render("## Two", { ...DEFAULT_STYLE, theme: "ink" }, labels).html).toMatch(/◆.*Two.*◆/);
 });
