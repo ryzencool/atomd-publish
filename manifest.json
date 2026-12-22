@@ -1,0 +1,79 @@
+{
+  "$schema": "./atomd/manifest.schema.json",
+  "id": "wechat",
+  "name": "%plugin.name%",
+  "version": "0.1.0",
+  "description": "%plugin.description%",
+  "author": "Ryzen",
+  "authorUrl": "https://github.com/ryzencool",
+  "repo": "ryzencool/atomd-wechat",
+  "icon": "icon.svg",
+  "api": 2,
+  "activation": [
+    "onView:article",
+    "onCommand:wechat.open"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "wechat.open",
+        "title": "%command.open%",
+        "icon": "send"
+      }
+    ],
+    "views": [
+      {
+        "id": "article",
+        "title": "%view.article%",
+        "icon": "send",
+        "kind": "app",
+        "source": "panels/Wechat.tsx",
+        "entry": "panels/wechat/bundle.js",
+        "placement": "right",
+        "lifecycle": "panel",
+        "singleton": true,
+        "for": [
+          "markdown"
+        ]
+      }
+    ],
+    "settings": [
+      {
+        "key": "appId",
+        "type": "string",
+        "title": "%setting.appId%",
+        "description": "%setting.appId.help%",
+        "placeholder": "wx…"
+      },
+      {
+        "key": "appSecret",
+        "type": "secret",
+        "title": "%setting.appSecret%",
+        "description": "%setting.appSecret.help%"
+      },
+      {
+        "key": "author",
+        "type": "string",
+        "title": "%setting.author%",
+        "description": "%setting.author.help%",
+        "scope": "synced"
+      },
+      {
+        "key": "comments",
+        "type": "boolean",
+        "title": "%setting.comments%",
+        "default": false,
+        "scope": "synced"
+      }
+    ]
+  },
+  "grants": {
+    "clipboard": true,
+    "webview": {},
+    "network": {
+      "hosts": [
+        "api.weixin.qq.com"
+      ]
+    }
+  }
+}

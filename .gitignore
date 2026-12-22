@@ -1,0 +1,14 @@
+.nsh/
+target/
+dist/
+*.secret
+*.nshpkg
+# Built panels (README)
+panels/*/
+
+/bundle.js
+/bundle.js.map
+/app.json
+/capabilities.json
+/assets/
+node_modules/

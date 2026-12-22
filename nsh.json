@@ -1,0 +1,41 @@
+{
+  "name": "wechat",
+  "id": "dev.atomd.plugin.wechat",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "theme": "atomd/theme.json",
+  "capabilities": {
+    "clipboard": true,
+    "webview": {},
+    "network": {
+      "hosts": [
+        "api.weixin.qq.com"
+      ]
+    },
+    "host": [
+      "atomd.app.openUrl",
+      "atomd.dialog.confirm",
+      "atomd.editor.read",
+      "atomd.panel.post",
+      "atomd.settings.get",
+      "atomd.storage.get",
+      "atomd.storage.set",
+      "atomd.toast.show",
+      "atomd.vault.read",
+      "atomd.vault.readMetadata",
+      "atomd.vault.resolveLinks",
+      "atomd.vault.setFrontmatter",
+      "atomd.view.open",
+      "atomd.view.render",
+      "atomd.view.setState"
+    ]
+  },
+  "resolve": {
+    "alias": {
+      "atomd": "./atomd/index.ts",
+      "atomd/panel": "./atomd/panel.tsx",
+      "atomd/test": "./atomd/test.ts"
+    }
+  }
+}
