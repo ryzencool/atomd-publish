@@ -5,4 +5,5 @@ import "../manifest.json?url";
 import "../icon.svg?url";
 import "../i18n/en.json?url";
 import "../i18n/zh-CN.json?url";
-import "../panels/wechat/bundle.js?url";
+import "../panels/publish/bundle.js?url";
+import "../panels/xhs-fill/bundle.js?url";

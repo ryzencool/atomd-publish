@@ -13,11 +13,15 @@
 // - images must be WeChat's own (uploaded) or pasted ones: each is written
 //   `{{img:N}}` and replaced by whoever shows, copies or publishes it.
 
-import { Marked, type Token, type Tokens, type TokenizerExtension } from "marked";
+import type { Token, Tokens } from "marked";
 import { CODE_THEMES, highlight } from "./highlight";
 import { type Template, applyTemplate, rootStyle } from "./template";
 import { CODE_FONT, FONT_STACKS, type Style, tint } from "./style";
-import { LOOKS, px } from "./themes";
+import { LOOKS, px } from "./looks";
+import { countWords, fingerprint } from "../note";
+import { attr, body, esc, marked } from "../markdown";
+
+export { attr };
 
 /** An image the article shows, by where it is written. */
 export type ImageRef = {
@@ -48,79 +52,10 @@ export type Rendered = {
   anchors: string[];
 };
 
-/** `text`'s first letters and digits, lowercased: a block's fingerprint,
- * the same for its Markdown as shown in the editor and its HTML. */
-export const fingerprint = (text: string) =>
-  text.replace(/<[^>]*>/g, "").replace(/&[a-z]+;|&#\d+;/g, "").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase().slice(0, 32);
-
 export type Labels = { links: string; notes: string };
 
 const MP_HOST = /^https?:\/\/mp\.weixin\.qq\.com\//i;
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg|avif|heic)$/i;
-
-// ------------------------------------------------------------ parsing
-
-const inline = (name: string, start: (src: string) => number | undefined, re: RegExp, make: (m: RegExpExecArray, lexer: any) => Record<string, unknown>): TokenizerExtension => ({
-  name,
-  level: "inline",
-  start,
-  tokenizer(this: { lexer: any }, src: string) {
-    const m = re.exec(src);
-    return m ? ({ type: name, raw: m[0], ...make(m, this.lexer) } as any) : undefined;
-  },
-});
-
-const at = (needle: string) => (src: string) => {
-  const i = src.indexOf(needle);
-  return i < 0 ? undefined : i;
-};
-
-/** Where a block starting `needle` may start: at a line's start only (a
- * block's start cuts the paragraph before it). */
-const lineStart = (needle: string) => (src: string) => {
-  if (src.startsWith(needle)) return 0;
-  const i = src.indexOf(`\n${needle}`);
-  return i < 0 ? undefined : i + 1;
-};
-
-const marked = new Marked({
-  gfm: true,
-  breaks: true,
-  extensions: [
-    inline("embed", at("![["), /^!\[\[([^\]\n]+)\]\]/, (m) => ({ target: m[1] })),
-    inline("wikilink", at("[["), /^\[\[([^\]\n]+)\]\]/, (m) => ({ target: m[1] })),
-    inline("mark", at("=="), /^==(?=\S)([^=\n]*?\S)==/, (m, lexer) => ({ tokens: lexer.inlineTokens(m[1]) })),
-    inline("fnref", at("[^"), /^\[\^([^\]\s]+)\](?!:)/, (m) => ({ id: m[1] })),
-    inline("imath", at("$"), /^\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/, (m) => ({ tex: m[1] })),
-    {
-      name: "bmath",
-      level: "block",
-      start: lineStart("$$"),
-      tokenizer(src: string) {
-        const m = /^\$\$\s*\n?([\s\S]+?)\n?\$\$[^\n]*(?:\n|$)/.exec(src);
-        return m ? ({ type: "bmath", raw: m[0], tex: m[1].trim() } as any) : undefined;
-      },
-    },
-    {
-      name: "fndef",
-      level: "block",
-      start: lineStart("[^"),
-      tokenizer(this: { lexer: any }, src: string) {
-        const m = /^\[\^([^\]\s]+)\]:[ \t]*((?:[^\n]*)(?:\n(?: {2,}|\t)[^\n]*)*)(?:\n|$)/.exec(src);
-        return m ? ({ type: "fndef", raw: m[0], id: m[1], tokens: this.lexer.inlineTokens(m[2].replace(/\n\s+/g, " ")) } as any) : undefined;
-      },
-    },
-  ],
-});
-
-/** `md` without its front matter, comments and block ids. */
-export function body(md: string): string {
-  return md
-    .replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "")
-    .replace(/%%[\s\S]*?%%/g, "")
-    .replace(/[ \t]+\^[A-Za-z0-9-]+[ \t]*$/gm, "")
-    .replace(/^\^[A-Za-z0-9-]+[ \t]*$/gm, "");
-}
 
 // ------------------------------------------------------------ writing
 
@@ -139,8 +74,6 @@ type Ctx = {
 /** ` data-r="role"` when a template will read it (`src/template.ts`). */
 const role = (c: Ctx, r: string, classes?: string) => (c.marks ? ` data-r="${r}"${classes ? ` data-c="${classes}"` : ""}` : "");
 
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-export const attr = (s: string) => esc(s).replace(/"/g, "&quot;");
 const css = (o: Record<string, string | number | null | undefined | false>) =>
   Object.entries(o)
     .filter(([, v]) => v !== null && v !== undefined && v !== false && v !== "")
@@ -449,13 +382,6 @@ function endnotes(c: Ctx, labels: Labels): string {
   return out;
 }
 
-/** Characters of text: each CJK character, and each other word. */
-export function countWords(text: string): number {
-  const cjk = text.match(/[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g)?.length ?? 0;
-  const words = text.replace(/[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/g, " ").match(/[A-Za-z0-9][\w'-]*/g)?.length ?? 0;
-  return cjk + words;
-}
-
 /** The note `md` as a WeChat article in style `s`. */
 export function render(md: string, style: Style, labels: Labels, template: Template | null = null): Rendered {
   // A template draws over the plainest of the themes.
@@ -507,5 +433,3 @@ export function render(md: string, style: Style, labels: Labels, template: Templ
   };
 }
 
-/** The tokens of `md`, for tests. */
-export const lex = (md: string) => marked.lexer(md);

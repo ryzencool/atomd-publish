@@ -1,13 +1,18 @@
 {
-  "name": "wechat",
-  "id": "dev.atomd.plugin.wechat",
-  "version": "0.1.0",
+  "name": "publish",
+  "id": "dev.atomd.plugin.publish",
+  "version": "0.2.0",
   "build": 1,
   "entry": "App.tsx",
   "theme": "atomd/theme.json",
   "capabilities": {
     "clipboard": true,
-    "webview": {},
+    "webview": {
+      "hosts": [
+        "*.xiaohongshu.com",
+        "xiaohongshu.com"
+      ]
+    },
     "network": {
       "hosts": [
         "api.weixin.qq.com"
@@ -35,6 +40,7 @@
       "atomd.vault.readMetadata",
       "atomd.vault.resolveLinks",
       "atomd.vault.setFrontmatter",
+      "atomd.vault.write",
       "atomd.view.open",
       "atomd.view.render",
       "atomd.view.setState",

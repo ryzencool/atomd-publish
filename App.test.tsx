@@ -2,9 +2,11 @@ import { expect, open, test } from "nsh/test";
 import { fakeAtomd } from "atomd/test";
 import en from "./i18n/en.json";
 import type { Article, PublishResult } from "./App";
-import { render } from "./src/render";
-import { DEFAULT_STYLE, THEMES } from "./src/style";
-import { cssOf, parseTemplate } from "./src/template";
+import { render } from "./src/wechat/render";
+import { DEFAULT_STYLE, THEMES } from "./src/wechat/style";
+import { cssOf, parseTemplate } from "./src/wechat/template";
+import type { XhsDoc } from "./src/xhs";
+import { renderXhs } from "./src/xhs/render";
 
 const labels = { links: "Links", notes: "Notes" };
 
@@ -51,7 +53,7 @@ function vaultWith(files: Record<string, string>, extra: Record<string, (d: neve
   const stored = new Map<string, unknown>();
   const frontmatter: { path: string; set: Record<string, unknown>; remove?: string[] }[] = [];
   const atomd = fakeAtomd(files, {
-    pluginId: "wechat",
+    pluginId: "publish",
     i18n: { en },
     locale: "en",
     handlers: {
@@ -72,7 +74,7 @@ function vaultWith(files: Record<string, string>, extra: Record<string, (d: neve
 
 const article = async (atomd: ReturnType<typeof fakeAtomd>, app: Parameters<typeof atomd.ask>[0], until: (a: Article) => boolean) => {
   for (let i = 0; i < 100; i++) {
-    const a = (await atomd.ask(app, "article", undefined, "article")) as Article | null;
+    const a = (await atomd.ask(app, "doc", undefined, "publish")) as Article | null;
     if (a && until(a)) return a;
     await new Promise((r) => setTimeout(r, 20));
   }
@@ -95,8 +97,8 @@ test("keeps the style for the vault and renders with it", async () => {
   using app = await open("./App.tsx", { host: atomd.host });
   await atomd.editorChanged(app, "Post.md");
   await article(atomd, app, () => true);
-  await atomd.ask(app, "setStyle", { color: "#07C160", size: 99 }, "article");
-  const kept = stored.get("style") as { color: string; size: number };
+  await atomd.ask(app, "setWechatStyle", { color: "#07C160", size: 99 }, "publish");
+  const kept = stored.get("style/wechat") as { color: string; size: number };
   expect(kept.color).toBe("#07C160");
   expect(kept.size).toBe(DEFAULT_STYLE.size);
   const a = await article(atomd, app, (a) => a.html.includes("#07C160"));
@@ -108,7 +110,7 @@ test("writes title and summary into the note's properties, and clears empty ones
   using app = await open("./App.tsx", { host: atomd.host });
   await atomd.editorChanged(app, "Post.md");
   await article(atomd, app, () => true);
-  await atomd.ask(app, "setMeta", { title: " New ", digest: "" }, "article");
+  await atomd.ask(app, "setMeta", { title: " New ", digest: "" }, "publish");
   expect(frontmatter).toEqual([{ path: "Post.md", set: { title: "New" }, remove: ["digest"] }]);
 });
 
@@ -116,8 +118,8 @@ test("asks for an account before it publishes", async () => {
   const { atomd } = vaultWith({ "Post.md": "Text." });
   using app = await open("./App.tsx", { host: atomd.host });
   await atomd.editorChanged(app, "Post.md");
-  expect(await atomd.ask(app, "hasAccount", undefined, "article")).toBe(false);
-  const r = (await atomd.ask(app, "publish", undefined, "article")) as PublishResult;
+  expect(await atomd.ask(app, "hasWechatAccount", undefined, "publish")).toBe(false);
+  const r = (await atomd.ask(app, "publishWechat", undefined, "publish")) as PublishResult;
   expect(r).toEqual({ ok: false, error: "account" });
 });
 
@@ -144,9 +146,9 @@ test("scrolls the editor to the block the preview shows", async () => {
   using app = await open("./App.tsx", { host: atomd.host });
   await atomd.editorChanged(app, "Post.md");
   await article(atomd, app, () => true);
-  await atomd.ask(app, "previewScrolled", 1, "article");
-  await atomd.ask(app, "previewScrolled", 1.5, "article");
-  await atomd.ask(app, "previewScrolled", -1, "article");
+  await atomd.ask(app, "previewScrolled", 1, "publish");
+  await atomd.ask(app, "previewScrolled", 1.5, "publish");
+  await atomd.ask(app, "previewScrolled", -1, "publish");
   expect(scrolled).toEqual([15, 21, 0]);
 });
 
@@ -189,15 +191,15 @@ test("reads a theme note's css blocks", () => {
 
 test("draws with the template picked from the themes folder, or the note's own theme", async () => {
   const { atomd } = vaultWith(
-    { "Post.md": "## Part\n\nText.", "公众号主题/橙心.css": "h2 .content { color: #ff6827; }", "公众号主题/notes.txt": "" },
-    { "atomd.vault.queryFiles": () => ({ rows: [{ path: "公众号主题/橙心.css" }, { path: "公众号主题/notes.txt" }], cursor: null }) },
+    { "Post.md": "## Part\n\nText.", "发布主题/公众号/橙心.css": "h2 .content { color: #ff6827; }", "发布主题/公众号/notes.txt": "" },
+    { "atomd.vault.queryFiles": () => ({ rows: [{ path: "发布主题/公众号/橙心.css" }, { path: "发布主题/公众号/notes.txt" }], cursor: null }) },
   );
   using app = await open("./App.tsx", { host: atomd.host });
   await atomd.editorChanged(app, "Post.md");
   await article(atomd, app, () => true);
-  const themes = (await atomd.ask(app, "themes", undefined, "article")) as { folder: string; files: { name: string; path: string }[] };
-  expect(themes).toEqual({ folder: "公众号主题", files: [{ name: "橙心.css", path: "公众号主题/橙心.css", colors: ["#ff6827"] }] });
-  await atomd.ask(app, "setStyle", { template: "橙心.css" }, "article");
+  const themes = (await atomd.ask(app, "wechatThemes", undefined, "publish")) as { folder: string; files: { name: string; path: string }[] };
+  expect(themes).toEqual({ folder: "发布主题/公众号", files: [{ name: "橙心.css", path: "发布主题/公众号/橙心.css", colors: ["#ff6827"] }] });
+  await atomd.ask(app, "setWechatStyle", { template: "橙心.css" }, "publish");
   await article(atomd, app, (a) => a.html.includes("#ff6827"));
   // The note says otherwise: its own theme wins.
   atomd.metadata.set("Post.md", { frontmatter: { wechat_theme: "优雅" } } as never);
@@ -217,12 +219,12 @@ test("picks the cover: one of the note's images, one from the device, or the fir
   await atomd.editorChanged(app, "Post.md");
   const a = await article(atomd, app, () => true);
   expect([a.cover, a.coverAuto]).toEqual(["a.png", true]);
-  await atomd.ask(app, "setCover", "b.png", "article");
+  await atomd.ask(app, "setCover", "b.png", "publish");
   expect(frontmatter.at(-1)).toEqual({ path: "Post.md", set: { cover: "[[b.png]]" } });
-  expect(await atomd.ask(app, "addCover", { name: "IMG_1.jpg", data: "AAAA", mime: "image/jpeg" }, "article")).toBe("assets/cover.jpg");
+  expect(await atomd.ask(app, "addCover", { name: "IMG_1.jpg", data: "AAAA", mime: "image/jpeg" }, "publish")).toBe("assets/cover.jpg");
   expect(attached).toEqual([{ to: "Post.md", name: "IMG_1.jpg", data: "AAAA", mime: "image/jpeg" }]);
   expect(frontmatter.at(-1)).toEqual({ path: "Post.md", set: { cover: "[[assets/cover.jpg]]" } });
-  await atomd.ask(app, "setCover", null, "article");
+  await atomd.ask(app, "setCover", null, "publish");
   expect(frontmatter.at(-1)).toEqual({ path: "Post.md", remove: ["cover"] });
 });
 
@@ -239,4 +241,66 @@ test("draws every built-in theme in WeChat's inline styles", () => {
   expect(seen.size).toBe(THEMES.length);
   expect(render("## Two", { ...DEFAULT_STYLE, theme: "geek" }, labels).html).toContain("##&nbsp;</span>Two");
   expect(render("## Two", { ...DEFAULT_STYLE, theme: "ink" }, labels).html).toMatch(/◆.*Two.*◆/);
+});
+
+test("cuts a note into 小红书 cards: a page at each ## and ---, the first # as the title", () => {
+  const r = renderXhs("# Big title\n\nIntro #travel\n\n## One\n\nText.\n\n---\n\nMore <b>x</b>\n\n## Two\n\n![[a.png]]", true);
+  expect(r.title).toBe("Big title");
+  expect(r.blocks.join("")).not.toContain("Big title");
+  const breaks = r.blocks.filter((b) => b.includes("data-break"));
+  expect(breaks.length).toBe(3);
+  expect(r.blocks.join("")).toContain('<span class="tag">#travel</span>');
+  expect(r.blocks.join("")).toContain("&lt;b&gt;");
+  expect(r.images.map((i) => i.target)).toEqual(["a.png"]);
+  expect(r.text).toContain("Intro #travel");
+  expect(r.text).not.toContain("<b>");
+  expect(renderXhs("## One\n\nText", false).blocks.some((b) => b.includes("data-break"))).toBe(false);
+});
+
+test("shows the open note as a 小红书 post: title, text and topics, kept style", async () => {
+  const { atomd, stored } = vaultWith(
+    { "Trip.md": "# Trip\n\nWe went.\n\n![[cat.png]]", "cat.png": "" },
+    { "atomd.vault.readMetadata": () => ({ frontmatter: { tags: ["travel", "#food"] } }) },
+  );
+  using app = await open("./App.tsx", { host: atomd.host });
+  await atomd.editorChanged(app, "Trip.md");
+  await atomd.ask(app, "show", "xhs", "publish");
+  let d: XhsDoc | null = null;
+  for (let i = 0; i < 100 && !d; i++) {
+    const a = (await atomd.ask(app, "doc", undefined, "publish")) as XhsDoc | null;
+    if (a?.platform === "xhs") d = a;
+    else await new Promise((r) => setTimeout(r, 20));
+  }
+  if (!d) throw new Error("the post never showed");
+  expect(d.title).toBe("Trip");
+  expect(d.topics).toEqual(["travel", "food"]);
+  expect(d.text).toContain("We went.");
+  expect(d.text.endsWith("#travel #food")).toBe(true);
+  expect(d.html).toContain("{{img:0}}");
+  await atomd.ask(app, "setXhsStyle", { theme: "night", size: 99 }, "publish");
+  const kept = stored.get("style/xhs") as { theme: string; size: number };
+  expect(kept.theme).toBe("night");
+  expect(kept.size).not.toBe(99);
+});
+
+test("opens each note on the platform picked for it last", async () => {
+  const { atomd, stored } = vaultWith({ "Trip.md": "# Trip\n\nWent.", "Post.md": "# Post\n\nText." });
+  using app = await open("./App.tsx", { host: atomd.host });
+  const shown = async (path: string, platform: string) => {
+    for (let i = 0; i < 100; i++) {
+      const d = (await atomd.ask(app, "doc", undefined, "publish")) as { path: string; platform: string } | null;
+      if (d?.path === path && d.platform === platform) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error(`${path} never showed on ${platform}`);
+  };
+  await atomd.editorChanged(app, "Trip.md");
+  await atomd.ask(app, "pick", "xhs", "publish");
+  await shown("Trip.md", "xhs");
+  await atomd.editorChanged(app, "Post.md");
+  await atomd.ask(app, "pick", "wechat", "publish");
+  await shown("Post.md", "wechat");
+  await atomd.editorChanged(app, "Trip.md");
+  await shown("Trip.md", "xhs");
+  expect(stored.get("platforms")).toEqual({ "Trip.md": "xhs", "Post.md": "wechat" });
 });

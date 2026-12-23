@@ -1,77 +1,87 @@
 {
   "$schema": "./atomd/manifest.schema.json",
-  "id": "wechat",
+  "id": "publish",
   "name": "%plugin.name%",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "%plugin.description%",
   "author": "Ryzen",
   "authorUrl": "https://github.com/ryzencool",
-  "repo": "ryzencool/atomd-wechat",
+  "repo": "ryzencool/atomd-publish",
   "icon": "icon.svg",
   "api": 2,
   "activation": [
-    "onView:article",
-    "onCommand:wechat.open"
+    "onView:publish",
+    "onView:xhs-fill",
+    "onCommand:publish.open"
   ],
   "contributes": {
     "commands": [
       {
-        "id": "wechat.open",
+        "id": "publish.open",
         "title": "%command.open%",
-        "icon": "smartphone",
+        "icon": "send",
         "when": "menu != 'tab' || leafView == 'markdown'"
       }
     ],
     "views": [
       {
-        "id": "article",
-        "title": "%view.article%",
-        "icon": "smartphone",
+        "id": "publish",
+        "title": "%view.publish%",
+        "icon": "send",
         "kind": "app",
-        "source": "panels/Wechat.tsx",
-        "entry": "panels/wechat/bundle.js",
+        "source": "panels/Publish.tsx",
+        "entry": "panels/publish/bundle.js",
         "placement": "right",
         "lifecycle": "panel",
         "singleton": true,
         "for": [
           "markdown"
         ]
+      },
+      {
+        "id": "xhs-fill",
+        "title": "%view.xhsFill%",
+        "icon": "send",
+        "kind": "app",
+        "source": "panels/XhsFill.tsx",
+        "entry": "panels/xhs-fill/bundle.js",
+        "singleton": true
       }
     ],
     "menus": {
       "tab": [
         {
-          "command": "wechat.open",
-          "icon": "smartphone",
+          "command": "publish.open",
+          "icon": "send",
           "title": "%menu.open%"
         }
       ]
     },
     "settings": [
       {
-        "key": "appId",
+        "key": "wechatAppId",
         "type": "string",
-        "title": "%setting.appId%",
-        "description": "%setting.appId.help%",
+        "title": "%setting.wechat.appId%",
+        "description": "%setting.wechat.appId.help%",
         "placeholder": "wx…"
       },
       {
-        "key": "appSecret",
+        "key": "wechatAppSecret",
         "type": "secret",
-        "title": "%setting.appSecret%",
-        "description": "%setting.appSecret.help%"
+        "title": "%setting.wechat.appSecret%",
+        "description": "%setting.wechat.appSecret.help%"
       },
       {
-        "key": "author",
+        "key": "wechatAuthor",
         "type": "string",
-        "title": "%setting.author%",
-        "description": "%setting.author.help%",
+        "title": "%setting.wechat.author%",
+        "description": "%setting.wechat.author.help%",
         "scope": "synced"
       },
       {
-        "key": "comments",
+        "key": "wechatComments",
         "type": "boolean",
-        "title": "%setting.comments%",
+        "title": "%setting.wechat.comments%",
         "default": false,
         "scope": "synced"
       },
@@ -80,14 +90,19 @@
         "type": "string",
         "title": "%setting.themesFolder%",
         "description": "%setting.themesFolder.help%",
-        "default": "公众号主题",
+        "default": "发布主题",
         "scope": "synced"
       }
     ]
   },
   "grants": {
     "clipboard": true,
-    "webview": {},
+    "webview": {
+      "hosts": [
+        "*.xiaohongshu.com",
+        "xiaohongshu.com"
+      ]
+    },
     "network": {
       "hosts": [
         "api.weixin.qq.com"

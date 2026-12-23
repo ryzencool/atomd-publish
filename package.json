@@ -1,5 +1,5 @@
 {
-  "name": "atomd-wechat",
+  "name": "atomd-publish",
   "private": true,
   "type": "module",
   "dependencies": {
